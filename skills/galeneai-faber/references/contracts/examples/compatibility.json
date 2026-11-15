@@ -1,9 +1,9 @@
 {
   "app_version": "1.2.0",
   "manifest_schema": "1.0",
-  "platform_core_commit": "a44fd195ea92e3387b5e7a003b79b061e95501b3",
-  "manifest_schema_sha256": "13f69b35482c9637cd2059666afedec89d751ea43400a65c4097ab5d9cf73520",
-  "openapi_sha256": "7c4a91a3aec210a4a4fa28a2ca4558c5b7d4544289359dc1e07906711a4afe9f",
+  "platform_core_commit": "8bd0c1b986a670046a8064dd3d3d0a4fe7a90909",
+  "manifest_schema_sha256": "12088036a47ecd8d984a716386e4cd2c59799e2931404f75ac662d78181dae8f",
+  "openapi_sha256": "35f011fb3a637387cf1e76e307985ad78b3dae048a24f5d0711b364e2ee183dd",
   "registry_mode": "external-owner",
   "runtime_adapters": {
     "compose": "pending",

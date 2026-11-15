@@ -18,6 +18,11 @@ SEMVER = re.compile(
 )
 CORE_BASELINE = ">=2.0,<3.0"
 LEGACY_CORE_SAMPLES = ("1.0.0", "1.2.0", "1.3.0", "1.4.0", "1.99.0")
+TURN_PROTOCOL = "galene.session-turn/1"
+SUPPORTED_TURN_PROTOCOLS = (TURN_PROTOCOL,)
+SESSION_TURN_CORE_BASELINE = ">=2.0.7rc2,<3.0"
+NATIVE_TURN_CORE_MINIMUM = "2.0.7rc2"
+PRE_NATIVE_TURN_CORE_SAMPLES = ("2.0.0", "2.0.6")
 IMAGE_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 SOURCE_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -249,12 +254,34 @@ def core_compatibility(value: Any, target_version: str | None = None) -> tuple[l
             f'app.requires_core "{constraint}" still admits Core 1.x; new apps start at "{CORE_BASELINE}". '
             "Keep 1.x only for a verified legacy release"
         )
+    session_execution = value.get("session_execution")
+    declares_turns = isinstance(session_execution, dict)
+    turn_protocol = session_execution.get("turn_protocol") if declares_turns else None
+    protocol_missing = declares_turns and turn_protocol not in SUPPORTED_TURN_PROTOCOLS
+    if protocol_missing:
+        warnings.append(
+            "session_execution.turn_protocol does not name a supported protocol; Core 2.0.7 and later "
+            f'refuse the app as incompatible. Declare "{TURN_PROTOCOL}" and run session turns on the '
+            "native routes, never on /v1/responses"
+        )
+    if declares_turns and any(
+        required.contains(Version(sample), prereleases=True) for sample in PRE_NATIVE_TURN_CORE_SAMPLES
+    ):
+        warnings.append(
+            f'app.requires_core "{constraint}" admits Core builds before 2.0.7, which do not serve the native '
+            f'session-turn routes; an app with session_execution declares "{SESSION_TURN_CORE_BASELINE}"'
+        )
     if target_version is not None:
         try:
             target = Version(target_version)
         except InvalidVersion:
             errors.append("the target Core does not report a version that a requires_core range can match")
         else:
+            if protocol_missing and target >= Version(NATIVE_TURN_CORE_MINIMUM):
+                errors.append(
+                    f"the target runs Core {target_version}, which refuses a session_execution app without "
+                    f'turn_protocol "{TURN_PROTOCOL}"'
+                )
             if not required.contains(target, prereleases=True):
                 hint = upgrade if target.major == 2 else "choose a target Core this app supports"
                 errors.append(

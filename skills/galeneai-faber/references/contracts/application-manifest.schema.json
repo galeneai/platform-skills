@@ -663,6 +663,20 @@
           "title": "Component",
           "type": "string"
         },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional app-authored hint for tenant admins on how to reach this endpoint.",
+          "title": "Description"
+        },
         "kind": {
           "description": "App-implemented MCP server or signed job callback receiver.",
           "enum": [
@@ -826,6 +840,20 @@
           },
           "title": "Capabilities",
           "type": "array"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional app-authored note for tenant admins on where this model role is used.",
+          "title": "Description"
         },
         "env": {
           "description": "Component variables that receive the selected model id.",
@@ -1009,6 +1037,20 @@
           "title": "Access",
           "type": "string"
         },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional app-authored note for tenant admins on what to bind to this role.",
+          "title": "Description"
+        },
         "kind": {
           "description": "Kind of tenant resource to bind.",
           "enum": [
@@ -1019,6 +1061,12 @@
           ],
           "title": "Kind",
           "type": "string"
+        },
+        "multiple": {
+          "default": false,
+          "description": "Allow binding several tenant resources to this role; operations then select one by resource id.",
+          "title": "Multiple",
+          "type": "boolean"
         },
         "required": {
           "default": false,
@@ -1125,6 +1173,20 @@
       "additionalProperties": false,
       "description": "Service operations the installer must explicitly approve for backend/worker components.",
       "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional app-authored note for tenant admins on what approving this service enables.",
+          "title": "Description"
+        },
         "execution_modes": {
           "description": "Allowed execution modes; user mode additionally requires verified delegation.",
           "items": {
@@ -1139,7 +1201,7 @@
           "type": "array"
         },
         "mcp_tools": {
-          "description": "Explicit remote MCP tool names approved for invocation, without wildcards.",
+          "description": "Exact remote MCP tool names approved for invocation, without wildcards. Empty means every tool in the bound connector's catalog is pinned at binding time.",
           "items": {
             "type": "string"
           },
@@ -1173,7 +1235,8 @@
               "catalog",
               "invoke",
               "schedule",
-              "send"
+              "send",
+              "set_title"
             ],
             "type": "string"
           },
@@ -1213,7 +1276,8 @@
             "filesystem",
             "mcp",
             "jobs",
-            "notifications"
+            "notifications",
+            "sessions"
           ],
           "title": "Service",
           "type": "string"
@@ -1252,6 +1316,22 @@
           ],
           "title": "Protocol Version",
           "type": "integer"
+        },
+        "turn_protocol": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Session turn protocol the application speaks with Core, e.g. `galene.session-turn/1`. Any string (or null) is a valid manifest, but a version whose `session_execution` does not declare a turn protocol supported by the running Core (missing, null or unknown) is incompatible with it, like a `requires_core` mismatch: it cannot be imported, installed or updated, and a deployed one is refused.",
+          "examples": [
+            "galene.session-turn/1"
+          ],
+          "title": "Turn Protocol"
         }
       },
       "required": [

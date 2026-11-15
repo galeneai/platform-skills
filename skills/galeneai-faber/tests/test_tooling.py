@@ -704,6 +704,38 @@ class SkillToolingTests(unittest.TestCase):
 
 
 
+class SessionTurnProtocolTests(unittest.TestCase):
+    def manifest(self, requires_core, **session_execution):
+        return {"app": {"requires_core": requires_core}, "session_execution": session_execution}
+
+    def test_session_execution_without_turn_protocol_warns(self):
+        _, found = core_compatibility(self.manifest(">=2.0.7rc2,<3.0", component="api"))
+        self.assertTrue(any("turn_protocol" in item for item in found))
+
+    def test_declared_protocol_and_range_are_clean(self):
+        errors, found = core_compatibility(
+            self.manifest(">=2.0.7rc2,<3.0", component="api", turn_protocol="galene.session-turn/1"), "2.0.7"
+        )
+        self.assertEqual(errors, [])
+        self.assertFalse(any("turn_protocol" in item or "before 2.0.7" in item for item in found))
+
+    def test_range_admitting_core_before_native_turns_warns(self):
+        _, found = core_compatibility(
+            self.manifest(">=2.0,<3.0", component="api", turn_protocol="galene.session-turn/1")
+        )
+        self.assertTrue(any("before 2.0.7" in item for item in found))
+
+    def test_target_core_refuses_a_missing_protocol(self):
+        errors, _ = core_compatibility(self.manifest(">=2.0,<3.0", component="api"), "2.0.7")
+        self.assertTrue(any("turn_protocol" in item for item in errors))
+        errors, _ = core_compatibility(self.manifest(">=2.0,<3.0", component="api"), "2.0.6")
+        self.assertFalse(any("turn_protocol" in item for item in errors))
+
+    def test_app_without_session_execution_is_not_affected(self):
+        errors, found = core_compatibility({"app": {"requires_core": ">=2.0,<3.0"}}, "2.0.7")
+        self.assertEqual((errors, found), ([], []))
+
+
 class ManifestWarningsTests(unittest.TestCase):
     def manifest(self, **component):
         return {"app": {"requires_core": CORE_BASELINE}, "components": [

@@ -2,7 +2,7 @@
 
 ## Contract status
 
-The packaged manifest schema and focused OpenAPI pin Platform Core `a44fd195ea92e3387b5e7a003b79b061e95501b3` (develop source, not a release), including manifest 1.0 service/resource requirements and internal endpoints, `/v1/services`, job-consent, inbox/preferences, resource and credential management routes, installed MCP/owner consent and public inference contracts. Compare the relevant public contract with the explicit target before packaging or installation; tenant configuration, approvals and runtime readiness remain separate prerequisites. A live target OpenAPI download cannot replace the versioned snapshot or its hashes. See [contracts](contracts.md).
+The packaged manifest schema and focused OpenAPI pin Platform Core `8bd0c1b986a670046a8064dd3d3d0a4fe7a90909` (develop source, not a release), including manifest 1.0 service/resource requirements and internal endpoints, `/v1/services`, job-consent, inbox/preferences, resource and credential management routes, installed MCP/owner consent and public inference contracts. Compare the relevant public contract with the explicit target before packaging or installation; tenant configuration, approvals and runtime readiness remain separate prerequisites. A live target OpenAPI download cannot replace the versioned snapshot or its hashes. See [contracts](contracts.md).
 
 ## Declare intent in manifest 1.0
 

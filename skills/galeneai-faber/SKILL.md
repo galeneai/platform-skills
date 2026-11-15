@@ -2,7 +2,7 @@
 name: galeneai-faber
 description: Build standalone apps for Galene tenants from discovery and an approved blueprint through release and tenant installation. Use for tenant application projects, not for implementing Galene platform internals.
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # Galene.AI Faber
@@ -52,6 +52,7 @@ When you work on an existing app whose range excludes Core 2.x (for example the 
 - Start with [discovery and blueprint](references/discovery-and-blueprint.md) for each project.
 - Read [application delivery](references/application-delivery.md) after blueprint approval for preflight, the first end-to-end slice, targeted verification, and release readiness.
 - Read [the Galene feature map](references/platform-feature-map.md) when choosing Core, models, ingestion, browsing, sandbox, knowledge-base, or connector integration.
+- `/v1/*` routes are the OpenAI contract only. Never design an app that runs a Galene session turn through `/v1/responses` or expects Galene fields or events there; session turns use the native protocol `galene.session-turn/1`, and an app with `session_execution` declares it as `turn_protocol` with `requires_core: ">=2.0.7rc2,<3.0"`.
 - Read [inference interfaces](references/inference-gateway.md) when choosing or calling models, tools, structured output, embeddings, speech, SystemOne, realtime or token counting; it separates tenant-user REST, durable application operations and backend live channels.
 - Read [application services](references/application-services.md) for manifest 1.0 service/resource requirements, explicit installation approvals, managed component tokens, user delegation, and durable operations; use its [examples](references/application-services-examples.md) only after the recorded snapshot gate is met.
 - Read [installed application MCP](references/installed-application-mcp.md) when suggesting or implementing app-owned tools for other apps or specialized agents, including explicit revocable owner consent and offline execution.
