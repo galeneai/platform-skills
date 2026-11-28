@@ -263,7 +263,16 @@ def verify_service_target(
         raise RuntimeError("target OpenAPI is missing explicit application-service approvals")
     if bindings.get("type") != "object":
         raise RuntimeError("target OpenAPI is missing explicit application-service resource bindings")
-    binding_schema = _target_schema(document, bindings.get("additionalProperties"))
+    binding_value = bindings.get("additionalProperties")
+    alternatives = binding_value.get("anyOf") if isinstance(binding_value, dict) else None
+    if isinstance(alternatives, list):
+        # Core accepts one binding per role, or a list for roles declared multiple: true.
+        objects = [item for item in alternatives if isinstance(item, dict) and item.get("type") != "array"]
+        arrays = [item for item in alternatives if isinstance(item, dict) and item.get("type") == "array"]
+        if len(objects) != 1 or len(arrays) > 1 or (arrays and arrays[0].get("items") != objects[0]):
+            raise RuntimeError("target OpenAPI has an unsupported application-service binding contract")
+        binding_value = objects[0]
+    binding_schema = _target_schema(document, binding_value)
     binding_fields = _target_properties(document, binding_schema)
     if set(binding_fields) != {"resource_id", "access"} or binding_schema.get("additionalProperties") is not False:
         raise RuntimeError("target OpenAPI has an unsupported public application-service binding contract")
@@ -498,10 +507,7 @@ def _service_selections(manifest, approved_services, service_bindings) -> dict[s
         raise ValueError("explicitly approve every required service; no services are granted automatically")
     if service_bindings is not None and not isinstance(service_bindings, dict):
         raise ValueError("service_bindings must be an object keyed by manifest resource role")
-    bindings = {}
-    for role, binding in (service_bindings or {}).items():
-        if not isinstance(role, str) or not _SERVICE_ROLE.fullmatch(role) or role not in resources:
-            raise ValueError("binding must name a declared manifest resource role")
+    def one_binding(binding: Any, spec: dict[str, Any]) -> dict[str, str]:
         if not isinstance(binding, dict) or set(binding) != {"resource_id", "access"}:
             raise ValueError("each binding must contain only resource_id and access")
         if not isinstance(binding["resource_id"], str):
@@ -511,12 +517,28 @@ def _service_selections(manifest, approved_services, service_bindings) -> dict[s
         except ValueError:
             raise ValueError("binding resource_id must be a UUID string") from None
         access = binding["access"]
-        spec = resources[role]
         if not isinstance(access, str) or access not in {"read", "read_write"}:
             raise ValueError("binding access must be read or read_write")
         if access == "read_write" and (spec.get("kind") != "filesystem" or spec.get("access", "read") != "read_write"):
             raise ValueError("binding write access exceeds the declared resource access")
-        bindings[role] = {"resource_id": resource_id, "access": access}
+        return {"resource_id": resource_id, "access": access}
+
+    bindings: dict[str, Any] = {}
+    for role, binding in (service_bindings or {}).items():
+        if not isinstance(role, str) or not _SERVICE_ROLE.fullmatch(role) or role not in resources:
+            raise ValueError("binding must name a declared manifest resource role")
+        spec = resources[role]
+        if isinstance(binding, list):
+            if spec.get("multiple") is not True:
+                raise ValueError(f"resource role {role} takes one binding; only multiple: true roles accept a list")
+            if not binding:
+                raise ValueError(f"resource role {role} needs at least one binding")
+            values = [one_binding(item, spec) for item in binding]
+            if len({item["resource_id"] for item in values}) != len(values):
+                raise ValueError(f"resource role {role} lists the same resource twice")
+            bindings[role] = values
+        else:
+            bindings[role] = one_binding(binding, spec)
     required_resources = {role for role, spec in resources.items() if spec.get("required", False)}
     for role in approved:
         dependencies = services[role].get("resource_roles", [])
@@ -708,7 +730,7 @@ def install_deployment(
     domain_bindings: dict[tuple[str, str], str] | None = None,
     manifest: dict[str, Any] | None = None,
     approved_services: list[str] | None = None,
-    service_bindings: dict[str, dict[str, str]] | None = None,
+    service_bindings: dict[str, Any] | None = None,
     allow_stop_replace: bool = False,
     api_request: RequestJson = request_json,
 ) -> Any:
