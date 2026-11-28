@@ -2,7 +2,7 @@
 name: galeneai-faber
 description: Build standalone apps for Galene tenants from discovery and an approved blueprint through release and tenant installation. Use for tenant application projects, not for implementing Galene platform internals.
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # Galene.AI Faber
@@ -19,6 +19,7 @@ For every new app, establish these two choices during discovery:
 
 1. The target tenant and environment (for example, a named test tenant or production tenant).
 2. The image registry: an owner-managed external OCI registry, or Galene's integrated registry.
+3. Who publishes: a Control Plane publisher, or the tenant itself through its private catalog (tenant self-service, available only when the operator enabled it for the tenant).
 
 Do not infer either from credentials, an existing workspace, or an earlier app. Record the choices in the project context without storing registry credentials.
 
@@ -45,7 +46,7 @@ When you work on an existing app whose range excludes Core 2.x (for example the 
 - Never put passwords, access tokens, private keys, registry auth files, tenant secrets, or live tenant data in the skill, manifest, archive, tests, logs, or generated docs. Use the tenant's secret-entry flow and server-side secret references.
 - App-owned database migrations run from the app at startup against its runtime DATABASE_URL. Do not ask Core or the runtime adapter to run application migration hooks.
 - Keep app behavior and contracts equivalent on Elettra/Docker Compose and Arethusa/Kubernetes. A single-runtime check does not establish parity: a Compose run does not exercise the injected database URL, the service-mesh sidecar, platform-injected component URLs or storage classes. Follow [runtime readiness](references/runtime-readiness.md) and verify on a Kubernetes target before claiming it.
-- Use the documented, authenticated Control Plane application API or UI for publisher installation, or the documented tenant API/UI when the user chooses tenant-scoped installation. Keep the target tenant explicit in either flow; do not access platform internals or bypass tenant authorization.
+- Use the documented, authenticated Control Plane application API or UI for publisher installation, or the documented tenant API/UI when the user chooses tenant-scoped installation or tenant self-service publication. Keep the target tenant explicit in either flow; do not access platform internals or bypass tenant authorization. Tenant self-service uses only the tenant token, never Control Plane credentials, and respects the tenant application policy and quotas as Core reports them.
 
 ## Progressive references
 
@@ -65,5 +66,5 @@ When you work on an existing app whose range excludes Core 2.x (for example the 
 - Read [runtime readiness](references/runtime-readiness.md) when writing the Dockerfile, web proxy, health endpoints, database connection, configuration derivation, volumes or first-start data, and before claiming Kubernetes support.
 - Read [security and release](references/security-release.md) when an app handles tenant data, capabilities, app databases, registry images, or installation.
 - Read [integrated registry status](references/integrated-registry.md) only if integrated registry import is selected or discussed.
-- Read [publish, availability, and install](references/publish-install.md) when publishing a version or installing it into a tenant.
+- Read [publish, availability, and install](references/publish-install.md) when publishing a version or installing it into a tenant. It covers tenant self-service publication with `scripts/publish.py`, capacity preflight, tenant domains and zones, updates and readiness waiting.
 - Read [tooling](references/tooling.md) when using this skill's doctor, validate, package, or install scripts.

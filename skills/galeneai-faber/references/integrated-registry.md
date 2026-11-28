@@ -44,6 +44,10 @@ Core keeps registry credentials in server-side secret references. Import jobs ac
 
 After import completion, use [the offline import verifier](tooling.md#import-verification) with the manifest, a protected saved final-status response, and the intended full image references. Do not guess candidate IDs from archive order: choose the server-returned candidate whose reference and platform match each component. A successful offline check still requires a separate installation and tenant-runtime verification.
 
+## Tenant self-service imports
+
+A tenant with private publication enabled runs the same import with its own token on the tenant routes: `GET /tenant/applications/archive-registry` returns the integrated registry source to use in `archive_import`, `POST /tenant/applications/packages/{package_id}/archive-imports` creates the import (no `tenant_id`: the tenant is the caller), and `/tenant/application-archive-imports/{import_id}` with `/parts/{part_number}`, `/complete`, `/select-images`, `/retry` and `/cancel` follow the steps above. The version is published into the tenant's private catalog, not made available to other tenants. `scripts/publish.py --archive` automates the upload, mapping and wait.
+
 ## Older Core snapshots
 
 Use only the routes and semantics present in the selected Core commit's snapshot. If a Core snapshot lacks multi-component mapping or atomic version-plus-availability publication, do not claim those guarantees or simulate one release with separate imports. For a multi-component app, use an owner-managed, verified external OCI source with immutable digest references, or defer publication. Use an older single-component import flow only for a genuinely single-component app when its pinned snapshot documents that flow.
