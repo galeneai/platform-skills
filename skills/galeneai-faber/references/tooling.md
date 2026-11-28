@@ -23,7 +23,19 @@ Example:
     python3 scripts/package.py --project . --version 1.2.0 --output dist/team-notes-1.2.0.tar.gz
     python3 scripts/install.py --auth-context publisher --base-url https://control-plane.example --tenant acme-test --app-version 1.2.0 --package-id "$PACKAGE_UUID" --version-id "$VERSION_UUID" --domain-binding web:frontend="$MANAGED_DOMAIN_UUID"
 
-For tenant-scoped install, use --auth-context tenant and a tenant-scoped token instead. The publisher flow reads the selected tenant from the Control Plane catalog and requires controlplane.tenants.read plus controlplane.applications.manage and controlplane.applications.deploy. The tenant flow verifies the exact package/version is available to the authenticated tenant before installation. The user-selected tenant must match galene-app-project.json in either mode. Publisher installation also follows the committed domain-selection contract for that tenant; it does not use infrastructure-domain administration.
+Tenant self-service delivery (see [publish, availability, and install](publish-install.md#publish-from-the-tenant-self-service)) publishes and installs with the tenant token only:
+
+    python3 scripts/publish.py --project . --base-url https://core.example --tenant acme-test --version 1.2.0
+    python3 scripts/publish.py --project . --base-url https://core.example --tenant acme-test --version 1.2.0 \
+      --archive release-images.tar --image web=acme/team-notes-web:1.2.0 --image api=acme/team-notes-api:1.2.0
+    python3 scripts/install.py --auth-context tenant --base-url https://core.example --tenant acme-test --app-version 1.2.0 \
+      --package-id "$PACKAGE_UUID" --version-id "$VERSION_UUID" --domain-binding web:frontend=zone:apps.acme.example/notes --wait
+    python3 scripts/install.py --auth-context tenant --base-url https://core.example --tenant acme-test --app-version 1.3.0 \
+      --update-deployment "$DEPLOYMENT_UUID" --version-id "$NEW_VERSION_UUID" --wait
+
+`publish.py` follows the project's registry choice: `external-owner` creates a validated version from immutable `image_source` digests; `integrated` requires `--archive` and one `--image` per `archive_import` component when the archive offers several images. It prints the package and version IDs to pass to `install.py`, and never prints upload URLs or the token. `--timeout` bounds the archive import wait and `--part-size-mib` the upload parts (at least 5 MiB, at most 10,000 parts).
+
+For tenant-scoped install, use --auth-context tenant and a tenant-scoped token instead. The publisher flow reads the selected tenant from the Control Plane catalog and requires controlplane.tenants.read plus controlplane.applications.manage and controlplane.applications.deploy. The tenant flow verifies the exact package/version is available to the authenticated tenant before installation. On a target with the tenant capacity policy it also runs the preflight (`--allow-stop-replace` accepts a stop-and-replace update), binds host-required routes to a reserved domain or a zone label (`--domain-binding COMPONENT:ROLE=zone:SUFFIX/LABEL`), updates an existing deployment with `--update-deployment` and waits for readiness with `--wait`. The user-selected tenant must match galene-app-project.json in either mode. Publisher installation also follows the committed domain-selection contract for that tenant; it does not use infrastructure-domain administration.
 
 Read the bearer token from the approved local secret manager or protected environment as GALENE_CONTROLPLANE_TOKEN or GALENE_TENANT_TOKEN for the chosen context. Do not pass it as a command-line value or copy a token example. The install tool reads only that bearer token, never logs it, and does not accept registry or other secret values.
 

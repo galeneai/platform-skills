@@ -213,6 +213,9 @@ class SkillToolingTests(unittest.TestCase):
 
         def fake_api(base, path, token, method, payload):
             calls.append((path, method, payload))
+            if path == "/openapi.json":
+                # A target without the tenant capacity policy keeps the legacy request shape.
+                return {"openapi": "3.1.0", "paths": {}}
             if method == "GET":
                 return {
                     "success": True,

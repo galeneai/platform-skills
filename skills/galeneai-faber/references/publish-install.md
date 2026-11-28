@@ -37,6 +37,18 @@ Before the first package/import mutation, run `validate.py galene-app.json --flo
 
 Integrated archive imports use one verified internal RegistrySource for every archive_import component in the release. Do not make separate imports and describe them as one atomic release. If the final import API is not in the selected Core snapshot, publish a single component through its available integrated flow, use a verified external OCI source for a multi-component app, or defer publication.
 
+## Publish from the tenant (self-service)
+
+When the platform operator has enabled private publication for the tenant, the tenant publishes and installs the app itself with its own token, without Control Plane credentials. Use this flow when the user chose tenant-scoped delivery; it never reaches another tenant's catalog.
+
+- **Prerequisites.** The target advertises the tenant catalog routes (`/tenant/applications/packages`, `.../versions`, `.../validate`, `/tenant/applications/policy`; for archives also `/tenant/applications/archive-registry` and `/tenant/application-archive-imports/*`). `publish.py` checks them on the public OpenAPI before any authenticated request and stops when one is missing. `GET /tenant/applications/policy` must report `private_catalog_enabled: true`; quotas (private packages, installations, CPU and memory) are the tenant's, and a refused publication or installation is a policy answer to report, not to work around.
+- **Token and permissions.** Use a personal tenant API key or tenant bearer as `GALENE_TENANT_TOKEN`. Tenant administrators hold the permissions by default; custom roles need `application.package.list/get/create/update` to publish, `registry_source.*` to manage registry sources, `application.install`/`application.update` to install or update, `domain.list` and `application.domain.manage` to bind domains.
+- **Package.** The private package carries the manifest slug inside the tenant. A slug already used by a platform catalog package cannot be reused; choose another slug. Versions stay immutable.
+- **External OCI images.** Register the owner registry as a tenant registry source (`POST /tenant/registry-sources`, credentials only through that secure request) and verify it. Pin every component with `image_source` to that source and an immutable digest. `publish.py` validates the exact version with `POST /tenant/applications/packages/{package_id}/validate` and creates it with `POST .../versions`.
+- **Integrated registry.** Read the tenant's import target from `GET /tenant/applications/archive-registry` and put its `id` in every `archive_import.registry_source_id`. `publish.py --archive` creates the import (`POST /tenant/applications/packages/{package_id}/archive-imports`), uploads the archive in parts to the short-lived URLs Core returns, completes it, maps each component to its inspected candidate with `--image COMPONENT=REFERENCE` and waits for `ready`; the version appears only after every image copy succeeded. Retry or cancel a stuck import from the tenant App Catalog.
+
+Then install with `install.py --auth-context tenant` as described below. A private package is listed in `/tenant/applications/available` like a platform package made available to the tenant.
+
 ## Install to the selected tenant
 
 For the publisher path, install.py resolves the explicit tenant slug against GET /controlplane/tenants and verifies the selected package/version IDs. Its publisher role requires controlplane.tenants.read, controlplane.applications.manage, and controlplane.applications.deploy. The documented publisher endpoints create the tenant deployment; this is the delegated cross-tenant workflow.
@@ -45,7 +57,12 @@ For each manifest route with host_required true, first read GET /controlplane/te
 
 The install script checks all required route selections against the tenant's options before creating the deployment. If domain binding fails after deployment creation, it reports the deployment ID and the incomplete route so the user can finish through the documented Control Plane UI/API. Never report an accepted or pending install as ready. Verify deployment status, the selected route, and the approved first workflow in the target tenant.
 
-If the user chooses tenant-scoped installation, use the documented tenant app catalog/deployment APIs and permissions with a tenant token. Use the tenant UI for any required domain selection that the tenant API contract does not expose to the selected role. Keep the same explicit tenant and readiness checks.
+If the user chooses tenant-scoped installation, use the documented tenant app catalog/deployment APIs and permissions with a tenant token. Keep the same explicit tenant and readiness checks.
+
+- **Capacity preflight.** When the target advertises `POST /tenant/applications/preflight`, `install.py` quotes the install or update against the tenant's application budget before the mutation and stops with Core's reasons when it is refused; Core checks again atomically. An update whose new revision cannot run next to the old one inside the budget needs an explicit `--allow-stop-replace`: the running revision stops before the replacement starts. Never pass it without the user's approval of the downtime.
+- **Domains.** For each host-required route pass `--domain-binding COMPONENT:ROLE=MANAGED_DOMAIN_ID` with a domain listed by `GET /tenant/domains?available_only=true` (an exact host the operator reserved to the tenant), or `--domain-binding COMPONENT:ROLE=zone:SUFFIX/LABEL` for one DNS label inside a wildcard zone from `GET /tenant/domain-zones`. The tool checks every selection before creating the deployment and binds it with `POST /tenant/applications/deployments/{deployment_id}/domains`. DNS and certificates of hosts and zones stay with the operator.
+- **Readiness.** `--wait` polls `GET /tenant/applications/deployments/{deployment_id}` until the deployment is `deployed` and every component is `ready`, and fails on `failed` or at `--wait-timeout`. Readiness is not the approved workflow: run that afterwards.
+- **Update.** `install.py --update-deployment DEPLOYMENT_ID --version-id NEW_VERSION_ID` moves an existing tenant deployment to a newly published version with a preflight and a version-only `PATCH`; the deployment, its database, bindings and secrets are kept.
 
 ## Service approvals and resource bindings
 

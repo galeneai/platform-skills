@@ -9,6 +9,7 @@ import math
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -550,6 +551,147 @@ def _load_service_bindings(path: Path) -> dict[str, Any]:
     return value
 
 
+TENANT_PREFLIGHT_PATH = "/tenant/applications/preflight"
+
+
+def _target_paths(base_url: str, api_request: RequestJson) -> dict[str, Any]:
+    document = api_request(base_url, "/openapi.json", "", "GET", None)
+    paths = document.get("paths") if isinstance(document, dict) else None
+    if not isinstance(paths, dict):
+        raise RuntimeError("target does not publish an OpenAPI document with paths")
+    return paths
+
+
+def _advertises(paths: dict[str, Any], path: str, method: str) -> bool:
+    return isinstance(paths.get(path), dict) and isinstance(paths[path].get(method), dict)
+
+
+def tenant_preflight(
+    api_request: RequestJson,
+    base_url: str,
+    token: str,
+    body: dict[str, Any],
+    *,
+    allow_stop_replace: bool,
+) -> dict[str, Any]:
+    """Quote tenant capacity before the mutation; Core checks again atomically."""
+    quote = _result(api_request(base_url, TENANT_PREFLIGHT_PATH, token, "POST", {
+        **body, "allow_stop_replace": allow_stop_replace,
+    }))
+    if not isinstance(quote, dict) or not isinstance(quote.get("eligible"), bool):
+        raise RuntimeError("tenant preflight returned an unsupported response")
+    if quote["eligible"]:
+        return quote
+    reasons = [
+        f"{reason.get('code')}: {reason.get('message')}"
+        for reason in quote.get("reasons") or [] if isinstance(reason, dict)
+    ]
+    hint = ""
+    if quote.get("requires_stop_replace") and not allow_stop_replace:
+        hint = "; the running revision must stop before the replacement starts: pass --allow-stop-replace to accept the downtime"
+    raise RuntimeError("tenant capacity preflight refused the change: " + ("; ".join(reasons) or "no reason returned") + hint)
+
+
+def _tenant_domain_plan(
+    api_request: RequestJson,
+    base_url: str,
+    token: str,
+    routes: list[dict[str, Any]] | None,
+    selections: dict[tuple[str, str], str],
+) -> list[tuple[str, str, dict[str, str], str]]:
+    """Resolve each host-required route to a reserved exact host or a zone label."""
+    required = _required_domain_routes(routes)
+    unknown_routes = sorted(set(selections) - set(required))
+    if unknown_routes:
+        labels = ", ".join(f"{component}:{role}" for component, role in unknown_routes)
+        raise ValueError(f"domain selections do not match host-required manifest routes: {labels}")
+    if not required:
+        return []
+    hosts = {
+        str(uuid.UUID(str(row["id"]))): row for row in _collection(
+            api_request(base_url, "/tenant/domains?available_only=true", token, "GET", None), "tenant domains",
+        ) if isinstance(row.get("id"), str) and isinstance(row.get("host"), str)
+    }
+    zones = {
+        str(uuid.UUID(str(row["id"]))): row for row in _collection(
+            api_request(base_url, "/tenant/domain-zones", token, "GET", None), "tenant domain zones",
+        ) if isinstance(row.get("id"), str) and isinstance(row.get("suffix"), str) and row.get("enabled", True)
+    }
+    plan = []
+    missing = []
+    for component, role in required:
+        selection = selections.get((component, role))
+        if selection is None:
+            missing.append(f"{component}:{role}")
+            continue
+        if selection.startswith("zone:"):
+            zone_ref, slash, label = selection[len("zone:"):].partition("/")
+            zone = zones.get(zone_ref) or next((row for row in zones.values() if row["suffix"] == zone_ref), None)
+            if zone is None or not slash or not label:
+                raise ValueError(f"{component}:{role} needs zone:ZONE_ID_OR_SUFFIX/LABEL with a zone reserved to this tenant")
+            plan.append((component, role, {"zone_id": str(zone["id"]), "label": label}, f"{label}.{zone['suffix']}"))
+            continue
+        try:
+            domain_id = str(uuid.UUID(selection))
+        except ValueError:
+            raise ValueError(f"domain for {component}:{role} must be a reserved domain UUID or zone:SUFFIX/LABEL") from None
+        if domain_id not in hosts:
+            raise ValueError(f"domain {domain_id} for {component}:{role} is not an available domain reserved to this tenant")
+        plan.append((component, role, {"managed_domain_id": domain_id}, hosts[domain_id]["host"]))
+    if missing:
+        offered = [f"{row['id']} ({row['host']})" for row in hosts.values()]
+        offered += [f"zone:{row['suffix']}/LABEL" for row in zones.values()]
+        raise ValueError(
+            "select a domain for " + ", ".join(missing) + ". Tenant options: "
+            + (", ".join(offered) or "none; ask the platform operator to reserve a domain or zone for this tenant")
+        )
+    return plan
+
+
+def _bind_tenant_domains(
+    api_request: RequestJson, base_url: str, token: str, deployment_id: str,
+    plan: list[tuple[str, str, dict[str, str], str]],
+) -> list[dict[str, Any]]:
+    bound = []
+    for component, role, selection, host in plan:
+        try:
+            binding = _result(api_request(
+                base_url, f"/tenant/applications/deployments/{deployment_id}/domains", token, "POST",
+                {"component_name": component, "route_role": role, **selection},
+            ))
+        except RuntimeError:
+            raise RuntimeError(
+                f"deployment {deployment_id} was created, but binding {component}:{role} to {host} failed; "
+                "finish the route in the tenant Console"
+            ) from None
+        bound.append({"component_name": component, "route_role": role, "host": host,
+                      "binding": binding if isinstance(binding, dict) else None})
+    return bound
+
+
+def wait_for_tenant_deployment(
+    api_request: RequestJson, base_url: str, token: str, deployment_id: str, *,
+    timeout: float, sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Poll until the deployment and every component are ready, or fail on a terminal error."""
+    deadline = clock() + timeout
+    while True:
+        detail = _result(api_request(base_url, f"/tenant/applications/deployments/{deployment_id}", token, "GET", None))
+        deployment = detail.get("deployment") if isinstance(detail, dict) else None
+        if not isinstance(deployment, dict):
+            raise RuntimeError("deployment detail returned an unsupported response")
+        status = deployment.get("status")
+        components = [row for row in detail.get("components") or [] if isinstance(row, dict)]
+        if status == "failed":
+            raise RuntimeError(f"deployment {deployment_id} failed: {deployment.get('last_error') or 'no detail'}")
+        if status == "deployed" and components and all(row.get("status") == "ready" for row in components):
+            return detail
+        if clock() >= deadline:
+            states = ", ".join(f"{row.get('name')}={row.get('status')}" for row in components) or "no components yet"
+            raise RuntimeError(f"deployment {deployment_id} is {status} ({states}) after {int(timeout)} s")
+        sleep(5)
+
+
 def install_deployment(
     *,
     base_url: str,
@@ -567,6 +709,7 @@ def install_deployment(
     manifest: dict[str, Any] | None = None,
     approved_services: list[str] | None = None,
     service_bindings: dict[str, dict[str, str]] | None = None,
+    allow_stop_replace: bool = False,
     api_request: RequestJson = request_json,
 ) -> Any:
     if tenant != project_tenant:
@@ -583,18 +726,31 @@ def install_deployment(
     verify_service_target(base_url, manifest, auth_context=auth_context, api_request=api_request)
 
     if auth_context == "tenant":
-        required_routes = _required_domain_routes(routes)
-        if required_routes:
-            raise ValueError(
-                "host-required routes need publisher domain selection or completion in the tenant application UI"
-            )
-        if domain_bindings:
-            raise ValueError("domain bindings are only supported by the publisher API flow")
         available = api_request(base_url, "/tenant/applications/available", token, "GET", None)
         if not _matches_available(_collection(available, "available-app"), package_id, version_id, slug, app_version):
             raise RuntimeError("the selected package/version is not available to this authenticated tenant")
+        paths = _target_paths(base_url, api_request)
+        tenant_domain_plan = []
+        if _required_domain_routes(routes) or domain_bindings:
+            if not _advertises(paths, "/tenant/domains", "get") or not _advertises(
+                paths, "/tenant/applications/deployments/{deployment_id}/domains", "post"
+            ):
+                raise ValueError(
+                    "this target has no tenant domain selection API; use the publisher flow or the tenant application UI"
+                )
+            tenant_domain_plan = _tenant_domain_plan(api_request, base_url, token, routes, domain_bindings)
+        if _advertises(paths, TENANT_PREFLIGHT_PATH, "post"):
+            preflight = {"action": "install", "package_id": package_id, "version_id": version_id}
+            if deployment_name:
+                preflight["deployment_name"] = deployment_name
+            tenant_preflight(api_request, base_url, token, preflight, allow_stop_replace=allow_stop_replace)
+            payload["allow_stop_replace"] = allow_stop_replace
+        elif allow_stop_replace:
+            raise ValueError("this target has no tenant capacity policy; --allow-stop-replace does not apply")
         path = "/tenant/applications/deployments"
     else:
+        if allow_stop_replace:
+            raise ValueError("--allow-stop-replace applies to the tenant flow only")
         tenant_id, package_id, version_id = _publisher_targets(
             api_request, base_url, token, tenant, package_id, version_id, slug, app_version
         )
@@ -608,6 +764,14 @@ def install_deployment(
 
     result = api_request(base_url, path, token, "POST", payload)
     deployment = _result(result)
+    if auth_context == "tenant" and tenant_domain_plan:
+        if not isinstance(deployment, dict):
+            raise RuntimeError("deployment was created but the API returned no deployment object; bind its domains in the tenant Console")
+        try:
+            deployment_id = str(uuid.UUID(str(deployment.get("id"))))
+        except ValueError:
+            raise RuntimeError("deployment was created but returned an invalid ID; bind its domains in the tenant Console") from None
+        deployment["domain_bindings"] = _bind_tenant_domains(api_request, base_url, token, deployment_id, tenant_domain_plan)
     if domain_plan and not isinstance(deployment, dict):
         raise RuntimeError("deployment was created but the API returned no deployment object; complete required domains in the Control Plane")
     if domain_plan and isinstance(deployment, dict):
@@ -641,6 +805,47 @@ def install_deployment(
     return deployment
 
 
+def update_tenant_deployment(
+    *,
+    base_url: str,
+    tenant: str,
+    project_tenant: str,
+    deployment_id: str,
+    version_id: str,
+    slug: str,
+    app_version: str,
+    token: str,
+    allow_stop_replace: bool = False,
+    api_request: RequestJson = request_json,
+) -> Any:
+    """Move an existing tenant deployment to a newly published immutable version."""
+    if tenant != project_tenant:
+        raise ValueError("selected tenant does not match galene-app-project.json")
+    base_url = _validated_base_url(base_url)
+    try:
+        deployment_id = str(uuid.UUID(deployment_id))
+        version_id = str(uuid.UUID(version_id))
+    except ValueError:
+        raise ValueError("deployment and version IDs must be UUIDs") from None
+    detail = _result(api_request(base_url, f"/tenant/applications/deployments/{deployment_id}", token, "GET", None))
+    deployment = detail.get("deployment") if isinstance(detail, dict) else None
+    package = detail.get("package") if isinstance(detail, dict) else None
+    if not isinstance(deployment, dict) or not isinstance(package, dict) or package.get("slug") != slug:
+        raise RuntimeError("the selected deployment does not run this app's package")
+    available = api_request(base_url, "/tenant/applications/available", token, "GET", None)
+    if not _matches_available(_collection(available, "available-app"), str(package.get("id")), version_id, slug, app_version):
+        raise RuntimeError("the selected version is not available to this authenticated tenant")
+    body: dict[str, Any] = {"version_id": version_id}
+    if _advertises(_target_paths(base_url, api_request), TENANT_PREFLIGHT_PATH, "post"):
+        tenant_preflight(api_request, base_url, token, {
+            "action": "update", "deployment_id": deployment_id, "version_id": version_id,
+        }, allow_stop_replace=allow_stop_replace)
+        body["allow_stop_replace"] = allow_stop_replace
+    elif allow_stop_replace:
+        raise ValueError("this target has no tenant capacity policy; --allow-stop-replace does not apply")
+    return _result(api_request(base_url, f"/tenant/applications/deployments/{deployment_id}", token, "PATCH", body))
+
+
 def _parse_domain_bindings(values: list[str]) -> dict[tuple[str, str], str]:
     parsed: dict[tuple[str, str], str] = {}
     for value in values:
@@ -662,9 +867,19 @@ def main() -> int:
     parser.add_argument("--tenant", required=True, help="explicit tenant slug selected in the blueprint")
     parser.add_argument("--auth-context", choices=("tenant", "publisher"), default="tenant")
     parser.add_argument("--app-version", required=True, help="published SemVer to install")
-    parser.add_argument("--package-id", required=True)
+    parser.add_argument("--package-id", help="package to install (not used with --update-deployment)")
     parser.add_argument("--version-id", required=True)
     parser.add_argument("--deployment-name")
+    parser.add_argument(
+        "--update-deployment", metavar="DEPLOYMENT_ID",
+        help="tenant flow: move this existing deployment to --version-id instead of installing",
+    )
+    parser.add_argument(
+        "--allow-stop-replace", action="store_true",
+        help="tenant flow: accept stopping the running revision when the tenant budget has no room for both",
+    )
+    parser.add_argument("--wait", action="store_true", help="tenant flow: wait until the deployment and its components are ready")
+    parser.add_argument("--wait-timeout", type=int, default=900, help="seconds to wait with --wait")
     parser.add_argument(
         "--approved-service", action="append", metavar="ROLE",
         help="explicitly approve a manifest service role; repeat for each selection (no automatic grants)",
@@ -677,8 +892,8 @@ def main() -> int:
         "--domain-binding",
         action="append",
         default=[],
-        metavar="COMPONENT:ROLE=MANAGED_DOMAIN_ID",
-        help="select an offered tenant domain for each host-required route (publisher flow)",
+        metavar="COMPONENT:ROLE=MANAGED_DOMAIN_ID|zone:SUFFIX/LABEL",
+        help="select an offered domain for each host-required route; the tenant flow also accepts a label in a reserved zone",
     )
     args = parser.parse_args()
 
@@ -693,23 +908,50 @@ def main() -> int:
         token = os.environ.get(token_name, "")
         if not token:
             raise ValueError(f"set {token_name} from the approved secret manager/environment")
-        result = install_deployment(
-            base_url=args.base_url,
-            tenant=args.tenant,
-            project_tenant=context["tenant"]["slug"],
-            package_id=args.package_id,
-            version_id=args.version_id,
-            slug=manifest["app"]["slug"],
-            app_version=args.app_version,
-            token=token,
-            auth_context=args.auth_context,
-            deployment_name=args.deployment_name,
-            routes=manifest.get("routes", []),
-            domain_bindings=_parse_domain_bindings(args.domain_binding),
-            manifest=manifest,
-            approved_services=args.approved_service,
-            service_bindings=_load_service_bindings(args.service_bindings) if args.service_bindings else None,
-        )
+        if args.update_deployment:
+            if args.auth_context != "tenant":
+                raise ValueError("--update-deployment uses the tenant flow")
+            result = update_tenant_deployment(
+                base_url=args.base_url, tenant=args.tenant, project_tenant=context["tenant"]["slug"],
+                deployment_id=args.update_deployment, version_id=args.version_id,
+                slug=manifest["app"]["slug"], app_version=args.app_version, token=token,
+                allow_stop_replace=args.allow_stop_replace,
+            )
+        else:
+            if not args.package_id:
+                raise ValueError("--package-id is required to install")
+            result = install_deployment(
+                base_url=args.base_url,
+                tenant=args.tenant,
+                project_tenant=context["tenant"]["slug"],
+                package_id=args.package_id,
+                version_id=args.version_id,
+                slug=manifest["app"]["slug"],
+                app_version=args.app_version,
+                token=token,
+                auth_context=args.auth_context,
+                deployment_name=args.deployment_name,
+                routes=manifest.get("routes", []),
+                domain_bindings=_parse_domain_bindings(args.domain_binding),
+                manifest=manifest,
+                approved_services=args.approved_service,
+                service_bindings=_load_service_bindings(args.service_bindings) if args.service_bindings else None,
+                allow_stop_replace=args.allow_stop_replace,
+            )
+        if args.wait:
+            if args.auth_context != "tenant":
+                raise ValueError("--wait uses the tenant flow; check publisher installs in the Control Plane")
+            deployment_id = result.get("id") if isinstance(result, dict) else None
+            if not deployment_id:
+                raise RuntimeError("the API returned no deployment ID to wait for")
+            print(f"Waiting up to {args.wait_timeout} s for deployment {deployment_id}.")
+            detail = wait_for_tenant_deployment(
+                request_json, _validated_base_url(args.base_url), token, str(deployment_id), timeout=args.wait_timeout,
+            )
+            result = detail["deployment"]
+            print("Deployment ready: " + ", ".join(
+                f"{row.get('name')}={row.get('status')}" for row in detail.get("components") or []
+            ))
     except (KeyError, ValueError, RuntimeError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -719,7 +961,8 @@ def main() -> int:
         for key in ("id", "status", "desired_status")
         if isinstance(result, dict) and key in result
     }
-    print(f"Install requested for tenant {args.tenant}, app {args.app_version}.")
+    action = "Update" if args.update_deployment else "Install"
+    print(f"{action} requested for tenant {args.tenant}, app {args.app_version}.")
     if safe_fields:
         print(json.dumps(safe_fields, sort_keys=True))
     else:
