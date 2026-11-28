@@ -360,3 +360,31 @@ class TenantReadinessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServiceBindingListTests(unittest.TestCase):
+    """Core accepts one binding per role, or a list for roles declared multiple: true."""
+
+    def manifest(self):
+        return {"resource_requirements": [
+            {"role": "workspace", "kind": "filesystem", "access": "read_write", "required": False},
+            {"role": "sources", "kind": "filesystem", "access": "read", "multiple": True, "required": False},
+        ], "service_requirements": [
+            {"role": "files", "service": "filesystem", "operations": ["read"], "resource_roles": ["workspace", "sources"]},
+        ]}
+
+    def test_list_only_for_multiple_roles_without_duplicates(self):
+        from install import _service_selections
+        first = "00000000-0000-4000-8000-000000000101"
+        second = "00000000-0000-4000-8000-000000000102"
+        selected = _service_selections(self.manifest(), ["files"], {
+            "workspace": {"resource_id": first, "access": "read_write"},
+            "sources": [{"resource_id": first, "access": "read"}, {"resource_id": second, "access": "read"}],
+        })
+        self.assertEqual(len(selected["service_bindings"]["sources"]), 2)
+        with self.assertRaisesRegex(ValueError, "takes one binding"):
+            _service_selections(self.manifest(), ["files"], {"workspace": [{"resource_id": first, "access": "read"}],
+                                                              "sources": [{"resource_id": first, "access": "read"}]})
+        with self.assertRaisesRegex(ValueError, "same resource twice"):
+            _service_selections(self.manifest(), ["files"], {"workspace": {"resource_id": first, "access": "read"},
+                                                              "sources": [{"resource_id": second, "access": "read"}] * 2})
