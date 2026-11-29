@@ -43,11 +43,12 @@ Read the bearer token from the approved local secret manager or protected enviro
 
 For nonempty service/resource/model requirements or internal endpoints, `install.py` first fetches the exact target's public `/openapi.json` without a bearer. It qualifies stable Core 1.3+ in major 1 and stable major 2 only when the manifest requirement, installation approval/binding fields and service HTTP routes exist. It checks requested inference operations, model slots/capabilities/modalities and declared context-minimum support; speech also needs the typed application live route. Unknown/development/prerelease identities, future majors and missing shapes stop before authenticated catalog requests or deployment creation. All four declarations empty/absent preserve the legacy flow. The check does not establish native flag enablement, WebSocket protocol support or model readiness; follow [inference interfaces](inference-gateway.md). It neither evaluates arbitrary PEP 440 ranges nor proves tenant prerequisites: Core validates the full `requires_core` range before effects.
 
-After the [application-services snapshot gate](application-services.md#contract-status) is met, install with repeated `--approved-service ROLE` selections and optional `--service-bindings JSON_FILE`. Both tenant and publisher flows accept these fields; the selected tenant must still match project context and the remote catalog. No role is auto-approved from `required`.
+After the [application-services snapshot gate](application-services.md#contract-status) is met, install with repeated `--approved-service ROLE` selections and optional `--service-bindings JSON_FILE`. Both tenant and publisher flows accept these fields; the selected tenant must still match project context and the remote catalog. No role is auto-approved from `required`. Manifest capabilities are approved the same way, with a repeated `--approved-capability NAME`; every `required` capability must be listed.
 
 ```sh
 python3 scripts/install.py --auth-context publisher --base-url https://core.example \
   --tenant acme-test --app-version 1.2.0 --package-id "$PACKAGE_UUID" --version-id "$VERSION_UUID" \
+  --approved-capability core_api --approved-capability identity_provider \
   --approved-service files --approved-service cases --service-bindings ./service-bindings.json
 ```
 

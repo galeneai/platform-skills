@@ -14,7 +14,7 @@ EXAMPLES = SKILL_ROOT / "references" / "contracts" / "examples"
 sys.path.insert(0, str(SCRIPTS))
 
 import publish  # noqa: E402
-from install import install_deployment, update_tenant_deployment, wait_for_tenant_deployment  # noqa: E402
+from install import _capability_selections, install_deployment, update_tenant_deployment, wait_for_tenant_deployment  # noqa: E402
 
 PACKAGE_ID = "22222222-2222-4222-8222-222222222222"
 VERSION_ID = "33333333-3333-4333-8333-333333333333"
@@ -105,6 +105,33 @@ class TenantPublicationTests(unittest.TestCase):
         ])
         created = next(payload for method, path, payload in api.calls if (method, path) == ("POST", "/tenant/applications/packages"))
         self.assertEqual(created, {"slug": "team-notes", "name": "Team Notes"})
+
+    def test_a_new_draft_package_is_activated_after_its_first_version(self):
+        api = FakeApi(direct_answers({
+            ("POST", "/tenant/applications/packages"): ok({"id": PACKAGE_ID, "slug": "team-notes", "status": "draft"}),
+            ("PATCH", f"/tenant/applications/packages/{PACKAGE_ID}"): ok({"id": PACKAGE_ID, "status": "active"}),
+        }))
+        run_publish(api)
+        self.assertEqual(api.mutations()[-2:], [
+            ("POST", f"/tenant/applications/packages/{PACKAGE_ID}/versions"),
+            ("PATCH", f"/tenant/applications/packages/{PACKAGE_ID}"),
+        ])
+        self.assertEqual(api.calls[-1][2], {"status": "active"})
+
+    def test_a_draft_package_left_by_an_earlier_run_is_reused_and_a_suspended_one_refused(self):
+        draft = FakeApi(direct_answers({
+            ("GET", "/tenant/applications/packages"): ok([{"id": PACKAGE_ID, "slug": "team-notes", "scope": "private", "status": "draft"}]),
+            ("PATCH", f"/tenant/applications/packages/{PACKAGE_ID}"): ok({"id": PACKAGE_ID, "status": "active"}),
+        }))
+        run_publish(draft)
+        self.assertNotIn(("POST", "/tenant/applications/packages"), draft.mutations())
+        self.assertIn(("PATCH", f"/tenant/applications/packages/{PACKAGE_ID}"), draft.mutations())
+        suspended = FakeApi(direct_answers({
+            ("GET", "/tenant/applications/packages"): ok([{"id": PACKAGE_ID, "slug": "team-notes", "scope": "private", "status": "suspended"}]),
+        }))
+        with self.assertRaisesRegex(RuntimeError, "is suspended"):
+            run_publish(suspended)
+        self.assertEqual(suspended.mutations(), [])
 
     def test_missing_tenant_routes_stop_before_any_authenticated_request(self):
         api = FakeApi({("GET", "/openapi.json"): openapi({"/tenant/applications/policy": ("get",)})})
@@ -360,6 +387,25 @@ class TenantReadinessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CapabilityApprovalTests(unittest.TestCase):
+    def test_required_capabilities_must_be_approved_explicitly(self):
+        team_notes = manifest("team-notes-manifest.json")
+        self.assertEqual(
+            _capability_selections(team_notes, ["core_api", "identity_provider"]),
+            {"approved_capabilities": ["core_api", "identity_provider"]},
+        )
+        for approved, message in (
+            (None, "core_api, identity_provider"),
+            (["core_api"], "identity_provider"),
+            (["core_api", "identity_provider", "queue"], "not declared by the manifest: queue"),
+            (["core_api", "core_api", "identity_provider"], "approve each capability once"),
+        ):
+            with self.subTest(approved=approved):
+                with self.assertRaisesRegex(ValueError, message):
+                    _capability_selections(team_notes, approved)
+        self.assertEqual(_capability_selections({"capabilities": []}, None), {})
 
 
 class ServiceBindingListTests(unittest.TestCase):

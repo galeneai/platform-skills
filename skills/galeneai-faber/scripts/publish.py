@@ -45,6 +45,7 @@ IMPORT_WAITING_FOR_SELECTION = "awaiting_selection"
 TENANT_CATALOG_ROUTES: dict[str, tuple[str, ...]] = {
     "/tenant/applications/policy": ("get",),
     "/tenant/applications/packages": ("get", "post"),
+    "/tenant/applications/packages/{package_id}": ("patch",),
     "/tenant/applications/packages/{package_id}/versions": ("get", "post"),
     "/tenant/applications/packages/{package_id}/validate": ("post",),
 }
@@ -124,7 +125,8 @@ def find_or_create_package(
             raise RuntimeError(
                 f"slug {slug} belongs to a platform catalog package; choose another app slug for private publication"
             )
-        if package.get("status") not in (None, "active"):
+        # draft: created by an earlier publication that never got a version.
+        if package.get("status") not in (None, "draft", "active"):
             raise RuntimeError(f"private package {slug} is {package.get('status')}; reactivate it before publishing")
         return package, False
     body: dict[str, Any] = {"slug": slug, "name": manifest["app"].get("name") or slug}
@@ -134,6 +136,22 @@ def find_or_create_package(
     if not isinstance(created, dict):
         raise RuntimeError("application API returned no package object")
     return created, True
+
+
+def activate_package(base_url: str, token: str, package: dict[str, Any], api_request: RequestJson) -> bool:
+    """Make a draft private package installable once it has a published version.
+
+    Core creates packages as draft and installs versions only of active packages.
+    """
+    if package.get("status") in (None, "active"):
+        return False
+    package_id = _uuid(package.get("id"), "package")
+    updated = _result(api_request(
+        base_url, f"/tenant/applications/packages/{package_id}", token, "PATCH", {"status": "active"},
+    ))
+    if not isinstance(updated, dict) or updated.get("status") != "active":
+        raise RuntimeError(f"private package {package_id} could not be activated")
+    return True
 
 
 def _existing_versions(base_url: str, token: str, package_id: str, api_request: RequestJson) -> list[dict[str, Any]]:
@@ -351,6 +369,8 @@ def publish(
         created_version = publish_direct_version(
             base_url, token, package_id, version, manifest, api_request, release_notes=release_notes,
         )
+        if activate_package(base_url, token, package, api_request):
+            report(f"activated private package {package_id}")
         return {"package_id": package_id, "version_id": _uuid(created_version.get("id"), "version"),
                 "version": version, "status": created_version.get("status")}
 
@@ -380,6 +400,8 @@ def publish(
             f"archive import {import_id} ended {final.get('status')}: {final.get('error_message') or 'no detail'}; "
             "retry or cancel it from the tenant App Catalog"
         )
+    if activate_package(base_url, token, package, api_request):
+        report(f"activated private package {package_id}")
     return {
         "package_id": package_id, "version_id": _uuid(final.get("result_version_id"), "version"),
         "version": version, "import_id": import_id, "component_digests": final.get("component_digests") or {},
