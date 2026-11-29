@@ -45,7 +45,10 @@ def request_json(
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Accept": "application/json"}
     if token:
-        headers["Authorization"] = f"Bearer {token}"
+        # Control Plane API keys are accepted only with the ApiKey scheme; tenant
+        # API keys and every OIDC access token use Bearer.
+        scheme = "ApiKey" if token.startswith("gln_cp_") else "Bearer"
+        headers["Authorization"] = f"{scheme} {token}"
     if data is not None:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -484,6 +487,147 @@ def _declared_roles(manifest: dict[str, Any], field: str) -> dict[str, dict[str,
     return roles
 
 
+DEDICATED_FILESYSTEM_PATH = "/tenant/application-service-resources/filesystems"
+# Stands in for a dedicated filesystem in the selection checks; replaced by the
+# created filesystem's id before the deployment request is sent.
+_PENDING_FILESYSTEM = "00000000-0000-4000-8000-00000000f5f5"
+
+
+def _dedicated_filesystem_bindings(manifest, roles, service_bindings) -> dict[str, dict[str, str]]:
+    """Placeholder bindings for the filesystem roles that get a dedicated instance."""
+    resources = _declared_roles(manifest or {}, "resource_requirements")
+    bindings: dict[str, dict[str, str]] = {}
+    for role in roles or []:
+        spec = resources.get(role)
+        if spec is None or spec.get("kind") != "filesystem":
+            raise ValueError(f"--dedicated-filesystem {role} must name a filesystem resource role of the manifest")
+        if role in (service_bindings or {}) or role in bindings:
+            raise ValueError(f"resource role {role} is bound twice; drop it from --service-bindings or --dedicated-filesystem")
+        bindings[role] = {"resource_id": _PENDING_FILESYSTEM, "access": spec.get("access", "read")}
+    return bindings
+
+
+def _create_dedicated_filesystems(
+    api_request: RequestJson, base_url: str, token: str, payload: dict[str, Any], roles: list[str], *,
+    label: str, tenant_id: str | None, slug: str,
+) -> None:
+    for role in roles:
+        if tenant_id is None:
+            path = DEDICATED_FILESYSTEM_PATH
+            body = {"package_id": payload["package_id"], "version_id": payload["version_id"],
+                    "resource_name": role, "instance_label": label}
+        else:
+            path = f"/controlplane/tenants/{tenant_id}/applications/{slug}/filesystems"
+            body = {"resource_name": role, "instance_label": label}
+        created = _result(api_request(base_url, path, token, "POST", body))
+        try:
+            filesystem_id = str(uuid.UUID(str(created.get("filesystem_id")))) if isinstance(created, dict) else ""
+        except ValueError:
+            filesystem_id = ""
+        if not filesystem_id:
+            raise RuntimeError(f"the dedicated filesystem of {role} was not created; nothing was installed")
+        payload["service_bindings"][role]["resource_id"] = filesystem_id
+
+
+PERMISSION_ACCESS = "access"
+PERMISSION_EVERYONE = "everyone"
+PERMISSION_NOBODY = "none"
+
+
+def _parse_permission_roles(values: list[str] | None) -> dict[str, list[str]]:
+    """Parse repeated ``PERMISSION=ROLE[,ROLE...]`` decisions."""
+    decisions: dict[str, list[str]] = {}
+    for value in values or []:
+        key, separator, roles = value.partition("=")
+        key = key.strip()
+        tokens = [item.strip() for item in roles.split(",")]
+        if not separator or not key or not roles.strip() or any(not item for item in tokens):
+            raise ValueError("--permission-role must be PERMISSION=ROLE[,ROLE...], PERMISSION=none or access=everyone")
+        if key in decisions:
+            raise ValueError(f"decide the roles of {key} once")
+        decisions[key] = tokens
+    return decisions
+
+
+def _declared_permissions(manifest: dict[str, Any] | None) -> list[dict[str, Any]]:
+    return [item for item in (manifest or {}).get("permissions") or [] if isinstance(item, dict) and item.get("name")]
+
+
+def tenant_roles(
+    api_request: RequestJson, base_url: str, token: str, *, auth_context: str, tenant_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """The tenant's existing roles, which application permissions can be given to."""
+    path = (
+        "/tenant/roles" if auth_context == "tenant"
+        else f"/controlplane/tenants/{tenant_id}/application-permission-roles"
+    )
+    roles = []
+    for row in _collection(api_request(base_url, path, token, "GET", None), "tenant role"):
+        try:
+            role_id = str(uuid.UUID(str(row.get("id"))))
+        except ValueError:
+            raise RuntimeError("the tenant role list returned an invalid role ID") from None
+        if not isinstance(row.get("name"), str):
+            raise RuntimeError("the tenant role list returned a role without a name")
+        roles.append({"id": role_id, "name": row["name"], "description": row.get("description") or "",
+                      "is_default": row.get("is_default") is True})
+    return roles
+
+
+def describe_roles(roles: list[dict[str, Any]]) -> str:
+    return ", ".join(role["name"] + (" (default role)" if role.get("is_default") else "") for role in roles) or "none"
+
+
+def _permission_role_bindings(
+    manifest: dict[str, Any] | None,
+    decisions: dict[str, list[str]],
+    roles: list[dict[str, Any]],
+    *,
+    require_all: bool,
+) -> dict[str, list[str]]:
+    """Resolve explicit role decisions to the role ids Core expects.
+
+    Core gives a manifest permission that is left out of the request to no role,
+    so on installation every declared permission needs a decision taken with the
+    user: the existing tenant roles that hold it, or ``none``. ``access`` (who sees
+    and opens the app) is optional: left out, or ``everyone``, every tenant user.
+    """
+    declared = [item["name"] for item in _declared_permissions(manifest)]
+    unknown = sorted(set(decisions) - {PERMISSION_ACCESS, *declared})
+    if unknown:
+        raise ValueError("these permissions are not declared by the manifest: " + ", ".join(unknown))
+    missing = [name for name in declared if name not in decisions]
+    if require_all and missing:
+        raise ValueError(
+            "ask the user which existing tenant roles hold each application permission, then pass "
+            "--permission-role PERMISSION=ROLE[,ROLE...] (or PERMISSION=none) for: " + ", ".join(missing)
+            + "; tenant roles: " + describe_roles(roles)
+        )
+    by_id = {role["id"]: role["id"] for role in roles}
+    by_name = {role["name"]: role["id"] for role in roles}
+    bindings: dict[str, list[str]] = {}
+    for key, tokens in decisions.items():
+        special = PERMISSION_EVERYONE if key == PERMISSION_ACCESS else PERMISSION_NOBODY
+        if tokens == [special]:
+            bindings[key] = []
+            continue
+        if PERMISSION_EVERYONE in tokens or PERMISSION_NOBODY in tokens:
+            raise ValueError(
+                f"{key} takes " + ("access=everyone" if key == PERMISSION_ACCESS else f"{key}=none")
+                + " alone, or a list of tenant roles"
+            )
+        resolved = []
+        for token in tokens:
+            role_id = by_id.get(token.lower()) or by_name.get(token)
+            if role_id is None:
+                raise ValueError(f"{token} is not a role of this tenant; tenant roles: {describe_roles(roles)}")
+            if role_id in resolved:
+                raise ValueError(f"{key} lists the role {token} twice")
+            resolved.append(role_id)
+        bindings[key] = resolved
+    return bindings
+
+
 def _capability_selections(manifest, approved_capabilities) -> dict[str, Any]:
     """Explicit approvals of the manifest capabilities; required ones must be listed."""
     declared = {
@@ -752,6 +896,8 @@ def install_deployment(
     approved_services: list[str] | None = None,
     service_bindings: dict[str, Any] | None = None,
     approved_capabilities: list[str] | None = None,
+    permission_roles: dict[str, list[str]] | None = None,
+    dedicated_filesystems: list[str] | None = None,
     allow_stop_replace: bool = False,
     api_request: RequestJson = request_json,
 ) -> Any:
@@ -765,8 +911,15 @@ def install_deployment(
     payload: dict[str, Any] = {"package_id": package_id, "version_id": version_id}
     if deployment_name:
         payload["deployment_name"] = deployment_name
+    dedicated = list(dedicated_filesystems or [])
+    pending = _dedicated_filesystem_bindings(manifest, dedicated, service_bindings)
+    if pending:
+        service_bindings = {**(service_bindings or {}), **pending}
     payload.update(_service_selections(manifest, approved_services, service_bindings))
     payload.update(_capability_selections(manifest, approved_capabilities))
+    filesystem_label = (deployment_name or f"{tenant}-{slug}")[:60]
+    permission_roles = dict(permission_roles or {})
+    needs_roles = bool(permission_roles or _declared_permissions(manifest))
     verify_service_target(base_url, manifest, auth_context=auth_context, api_request=api_request)
 
     if auth_context == "tenant":
@@ -783,6 +936,11 @@ def install_deployment(
                     "this target has no tenant domain selection API; use the publisher flow or the tenant application UI"
                 )
             tenant_domain_plan = _tenant_domain_plan(api_request, base_url, token, routes, domain_bindings)
+        if needs_roles:
+            payload["permission_role_bindings"] = _permission_role_bindings(
+                manifest, permission_roles, tenant_roles(api_request, base_url, token, auth_context="tenant"),
+                require_all=True,
+            )
         if _advertises(paths, TENANT_PREFLIGHT_PATH, "post"):
             preflight = {"action": "install", "package_id": package_id, "version_id": version_id}
             if deployment_name:
@@ -791,6 +949,11 @@ def install_deployment(
             payload["allow_stop_replace"] = allow_stop_replace
         elif allow_stop_replace:
             raise ValueError("this target has no tenant capacity policy; --allow-stop-replace does not apply")
+        if dedicated:
+            if not _advertises(paths, DEDICATED_FILESYSTEM_PATH, "post"):
+                raise ValueError("this target cannot create dedicated filesystems from the tenant; bind an existing one")
+            _create_dedicated_filesystems(api_request, base_url, token, payload, dedicated,
+                                          label=filesystem_label, tenant_id=None, slug=slug)
         path = "/tenant/applications/deployments"
     else:
         if allow_stop_replace:
@@ -798,10 +961,19 @@ def install_deployment(
         tenant_id, package_id, version_id = _publisher_targets(
             api_request, base_url, token, tenant, package_id, version_id, slug, app_version
         )
+        if needs_roles:
+            payload["permission_role_bindings"] = _permission_role_bindings(
+                manifest, permission_roles,
+                tenant_roles(api_request, base_url, token, auth_context="publisher", tenant_id=tenant_id),
+                require_all=True,
+            )
         domain_plan = _publisher_domain_bindings(
             api_request, base_url, token, tenant_id, routes, domain_bindings
         )
         payload["package_id"] = package_id
+        if dedicated:
+            _create_dedicated_filesystems(api_request, base_url, token, payload, dedicated,
+                                          label=filesystem_label, tenant_id=tenant_id, slug=slug)
         path = f"/controlplane/tenants/{tenant_id}/application-deployments"
     if auth_context == "tenant":
         domain_plan = []
@@ -860,9 +1032,16 @@ def update_tenant_deployment(
     app_version: str,
     token: str,
     allow_stop_replace: bool = False,
+    manifest: dict[str, Any] | None = None,
+    permission_roles: dict[str, list[str]] | None = None,
     api_request: RequestJson = request_json,
 ) -> Any:
-    """Move an existing tenant deployment to a newly published immutable version."""
+    """Move an existing tenant deployment to a newly published immutable version.
+
+    Existing permission bindings are kept by Core; ``permission_roles`` changes
+    only the permissions it names (a permission new in this version starts with
+    no role unless it is decided here).
+    """
     if tenant != project_tenant:
         raise ValueError("selected tenant does not match galene-app-project.json")
     base_url = _validated_base_url(base_url)
@@ -880,6 +1059,11 @@ def update_tenant_deployment(
     if not _matches_available(_collection(available, "available-app"), str(package.get("id")), version_id, slug, app_version):
         raise RuntimeError("the selected version is not available to this authenticated tenant")
     body: dict[str, Any] = {"version_id": version_id}
+    if permission_roles:
+        body["permission_role_bindings"] = _permission_role_bindings(
+            manifest, permission_roles, tenant_roles(api_request, base_url, token, auth_context="tenant"),
+            require_all=False,
+        )
     if _advertises(_target_paths(base_url, api_request), TENANT_PREFLIGHT_PATH, "post"):
         tenant_preflight(api_request, base_url, token, {
             "action": "update", "deployment_id": deployment_id, "version_id": version_id,
@@ -902,6 +1086,31 @@ def _parse_domain_bindings(values: list[str]) -> dict[tuple[str, str], str]:
             raise ValueError(f"duplicate domain binding selector for {component}:{role}")
         parsed[key] = domain_id
     return parsed
+
+
+def print_permission_choices(
+    base_url: str, tenant: str, project_tenant: str, manifest: dict[str, Any], token: str, *,
+    auth_context: str, api_request: RequestJson = request_json,
+) -> None:
+    """Show what the user must decide: each app permission and the tenant's roles."""
+    if tenant != project_tenant:
+        raise ValueError("selected tenant does not match galene-app-project.json")
+    base_url = _validated_base_url(base_url)
+    tenant_id = None
+    if auth_context != "tenant":
+        rows = _collection(api_request(base_url, "/controlplane/tenants", token, "GET", None), "tenant catalog")
+        row = next((item for item in rows if item.get("slug") == tenant), None)
+        if row is None:
+            raise RuntimeError("selected tenant was not found in the publisher tenant catalog")
+        tenant_id = str(uuid.UUID(str(row.get("id"))))
+    roles = tenant_roles(api_request, base_url, token, auth_context=auth_context, tenant_id=tenant_id)
+    print("Application permissions (decide with the user which roles hold each):")
+    print(f"  {PERMISSION_ACCESS}: who sees and opens the app (optional; default every tenant user)")
+    for item in _declared_permissions(manifest):
+        print(f"  {item['name']}: {item.get('description') or ''}".rstrip())
+    print("Tenant roles:")
+    for role in roles:
+        print(f"  {role['name']}{' (default role)' if role['is_default'] else ''}: {role['description']}".rstrip())
 
 
 def main() -> int:
@@ -933,6 +1142,19 @@ def main() -> int:
         help="explicitly approve a manifest capability (core_api, identity_provider, ...); every required one must be listed",
     )
     parser.add_argument(
+        "--permission-role", action="append", metavar="PERMISSION=ROLE[,ROLE...]",
+        help="tenant roles that hold an application permission, decided with the user; every manifest permission "
+             "needs one at installation (PERMISSION=none for no role; access=everyone keeps the app visible to all)",
+    )
+    parser.add_argument(
+        "--dedicated-filesystem", action="append", metavar="ROLE",
+        help="create a dedicated filesystem for this installation's filesystem resource ROLE and bind it",
+    )
+    parser.add_argument(
+        "--list-roles", action="store_true",
+        help="print the manifest permissions and the tenant's existing roles to choose from, then exit",
+    )
+    parser.add_argument(
         "--service-bindings", type=Path, metavar="JSON_FILE",
         help="JSON mapping of manifest resource roles to {resource_id: UUID, access: read|read_write}",
     )
@@ -956,6 +1178,12 @@ def main() -> int:
         token = os.environ.get(token_name, "")
         if not token:
             raise ValueError(f"set {token_name} from the approved secret manager/environment")
+        permission_roles = _parse_permission_roles(args.permission_role)
+        if args.list_roles:
+            print_permission_choices(
+                args.base_url, args.tenant, context["tenant"]["slug"], manifest, token, auth_context=args.auth_context,
+            )
+            return 0
         if args.update_deployment:
             if args.auth_context != "tenant":
                 raise ValueError("--update-deployment uses the tenant flow")
@@ -964,6 +1192,8 @@ def main() -> int:
                 deployment_id=args.update_deployment, version_id=args.version_id,
                 slug=manifest["app"]["slug"], app_version=args.app_version, token=token,
                 allow_stop_replace=args.allow_stop_replace,
+                manifest=manifest,
+                permission_roles=permission_roles,
             )
         else:
             if not args.package_id:
@@ -985,6 +1215,8 @@ def main() -> int:
                 approved_services=args.approved_service,
                 service_bindings=_load_service_bindings(args.service_bindings) if args.service_bindings else None,
                 approved_capabilities=args.approved_capability,
+                permission_roles=permission_roles,
+                dedicated_filesystems=args.dedicated_filesystem,
                 allow_stop_replace=args.allow_stop_replace,
             )
         if args.wait:
