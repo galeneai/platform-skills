@@ -14,7 +14,8 @@ EXAMPLES = SKILL_ROOT / "references" / "contracts" / "examples"
 sys.path.insert(0, str(SCRIPTS))
 
 import publish  # noqa: E402
-from install import _capability_selections, install_deployment, update_tenant_deployment, wait_for_tenant_deployment  # noqa: E402
+import install  # noqa: E402
+from install import _capability_selections, _parse_permission_roles, install_deployment, update_tenant_deployment, wait_for_tenant_deployment  # noqa: E402
 
 PACKAGE_ID = "22222222-2222-4222-8222-222222222222"
 VERSION_ID = "33333333-3333-4333-8333-333333333333"
@@ -406,6 +407,161 @@ class CapabilityApprovalTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     _capability_selections(team_notes, approved)
         self.assertEqual(_capability_selections({"capabilities": []}, None), {})
+
+
+ROLE_ADMIN = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+ROLE_USER = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+ROLES = ok([
+    {"id": ROLE_ADMIN, "name": "admin", "description": "Tenant administrator"},
+    {"id": ROLE_USER, "name": "user", "description": "Tenant user", "is_default": True},
+])
+PERMISSION_MANIFEST = {"app": {"slug": "team-notes", "name": "Team Notes"}, "permissions": [
+    {"name": "notes.edit", "description": "Edit notes"}, {"name": "notes.admin", "description": "Manage notes"},
+]}
+
+
+class PermissionRoleTests(unittest.TestCase):
+    def install(self, decisions, **kwargs):
+        api = FakeApi(install_answers({("GET", "/tenant/roles"): ROLES}))
+        result = run_install(api, routes=[], manifest=PERMISSION_MANIFEST,
+                             permission_roles=_parse_permission_roles(decisions), **kwargs)
+        payload = next(body for method, path, body in api.calls if (method, path) == ("POST", "/tenant/applications/deployments"))
+        return api, result, payload
+
+    def test_every_manifest_permission_needs_a_role_decision_before_anything_is_created(self):
+        api = FakeApi(install_answers({("GET", "/tenant/roles"): ROLES}))
+        with self.assertRaisesRegex(ValueError, r"notes\.admin; tenant roles: admin, user \(default role\)"):
+            run_install(api, routes=[], manifest=PERMISSION_MANIFEST,
+                        permission_roles=_parse_permission_roles(["notes.edit=user"]))
+        self.assertEqual(api.mutations(), [])
+
+    def test_roles_are_resolved_by_name_or_id_and_none_and_everyone_are_explicit(self):
+        _, _, payload = self.install(["notes.edit=user,admin", f"notes.admin={ROLE_ADMIN}", "access=everyone"])
+        self.assertEqual(payload["permission_role_bindings"], {
+            "notes.edit": [ROLE_USER, ROLE_ADMIN], "notes.admin": [ROLE_ADMIN], "access": [],
+        })
+        _, _, payload = self.install(["notes.edit=user", "notes.admin=none", "access=admin"])
+        self.assertEqual(payload["permission_role_bindings"]["notes.admin"], [])
+        self.assertEqual(payload["permission_role_bindings"]["access"], [ROLE_ADMIN])
+
+    def test_unknown_roles_undeclared_permissions_and_misused_keywords_are_refused(self):
+        for decisions, message in (
+            (["notes.edit=editors", "notes.admin=admin"], "editors is not a role of this tenant; tenant roles: admin"),
+            (["notes.edit=user", "notes.admin=admin", "notes.delete=admin"], "not declared by the manifest: notes.delete"),
+            (["notes.edit=user", "notes.admin=admin", "access=none"], "access takes access=everyone alone"),
+            (["notes.edit=everyone", "notes.admin=admin"], "notes.edit takes notes.edit=none alone"),
+            (["notes.edit=user,user", "notes.admin=admin"], "lists the role user twice"),
+        ):
+            with self.subTest(decisions=decisions):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.install(decisions)
+        with self.assertRaisesRegex(ValueError, "once"):
+            _parse_permission_roles(["access=admin", "access=user"])
+        with self.assertRaisesRegex(ValueError, "PERMISSION=ROLE"):
+            _parse_permission_roles(["notes.edit="])
+
+    def test_apps_without_permissions_do_not_read_the_roles(self):
+        api = FakeApi(install_answers())
+        run_install(api, routes=[], manifest={"app": {"slug": "team-notes"}})
+        self.assertNotIn(("GET", "/tenant/roles"), [(method, path) for method, path, _ in api.calls])
+
+    def test_update_sends_only_the_decided_permissions(self):
+        api = FakeApi(install_answers({
+            ("GET", "/tenant/roles"): ROLES,
+            ("GET", f"/tenant/applications/deployments/{DEPLOYMENT_ID}"): ok({
+                "deployment": {"id": DEPLOYMENT_ID}, "package": {"id": PACKAGE_ID, "slug": "team-notes"},
+            }),
+            ("PATCH", f"/tenant/applications/deployments/{DEPLOYMENT_ID}"): ok({"id": DEPLOYMENT_ID}),
+        }))
+        update_tenant_deployment(
+            base_url="https://core.example", tenant="acme-test", project_tenant="acme-test",
+            deployment_id=DEPLOYMENT_ID, version_id=VERSION_ID, slug="team-notes", app_version="1.2.0",
+            token="test-only-token", manifest=PERMISSION_MANIFEST,
+            permission_roles=_parse_permission_roles(["notes.admin=admin"]), api_request=api,
+        )
+        patch = api.calls[-1][2]
+        self.assertEqual(patch["permission_role_bindings"], {"notes.admin": [ROLE_ADMIN]})
+
+
+FILESYSTEM_ID = "99999999-9999-4999-8999-999999999999"
+FILESYSTEM_MANIFEST = {"app": {"slug": "team-notes", "name": "Team Notes"}, "resource_requirements": [
+    {"role": "workspace", "kind": "filesystem", "access": "read_write", "required": True},
+    {"role": "owner", "kind": "notification_recipient", "required": False},
+]}
+
+
+class DedicatedFilesystemTests(unittest.TestCase):
+    def setUp(self):
+        # The service-contract check of the target is covered elsewhere.
+        self.original = install.verify_service_target
+        install.verify_service_target = lambda *args, **kwargs: None
+
+    def tearDown(self):
+        install.verify_service_target = self.original
+
+    def test_tenant_flow_creates_the_filesystem_then_binds_it_in_the_deployment(self):
+        api = FakeApi(install_answers({
+            ("GET", "/openapi.json"): openapi(TENANT_INSTALL_ROUTES, {install.DEDICATED_FILESYSTEM_PATH: ("post",)}),
+            ("POST", install.DEDICATED_FILESYSTEM_PATH): ok({"filesystem_id": FILESYSTEM_ID}),
+        }))
+        run_install(api, routes=[], manifest=FILESYSTEM_MANIFEST, deployment_name="notes-team-a",
+                    dedicated_filesystems=["workspace"])
+        self.assertEqual(api.mutations(), [
+            ("POST", "/tenant/applications/preflight"),
+            ("POST", install.DEDICATED_FILESYSTEM_PATH),
+            ("POST", "/tenant/applications/deployments"),
+        ])
+        created = next(body for method, path, body in api.calls if path == install.DEDICATED_FILESYSTEM_PATH)
+        self.assertEqual(created, {"package_id": PACKAGE_ID, "version_id": VERSION_ID,
+                                   "resource_name": "workspace", "instance_label": "notes-team-a"})
+        payload = api.calls[-1][2]
+        self.assertEqual(payload["service_bindings"], {"workspace": {"resource_id": FILESYSTEM_ID, "access": "read_write"}})
+
+    def test_role_must_be_a_declared_filesystem_bound_once_and_the_route_advertised(self):
+        for roles, bindings, message in (
+            (["owner"], None, "must name a filesystem resource role"),
+            (["missing"], None, "must name a filesystem resource role"),
+            (["workspace"], {"workspace": {"resource_id": FILESYSTEM_ID, "access": "read"}}, "bound twice"),
+        ):
+            with self.subTest(roles=roles):
+                with self.assertRaisesRegex(ValueError, message):
+                    install._dedicated_filesystem_bindings(FILESYSTEM_MANIFEST, roles, bindings)
+        api = FakeApi(install_answers())
+        with self.assertRaisesRegex(ValueError, "cannot create dedicated filesystems"):
+            run_install(api, routes=[], manifest=FILESYSTEM_MANIFEST, dedicated_filesystems=["workspace"])
+        self.assertNotIn(("POST", "/tenant/applications/deployments"), api.mutations())
+
+
+class AuthorizationSchemeTests(unittest.TestCase):
+    def test_control_plane_api_keys_use_the_apikey_scheme_and_other_tokens_bearer(self):
+        seen = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self):
+                return b"{}"
+
+        def fake_open(request, timeout):
+            seen.append(request.get_header("Authorization"))
+            return Response()
+
+        original = install.open_no_redirect
+        install.open_no_redirect = fake_open
+        try:
+            for token in ("gln_cp_0123456789abcdef_secret", "gln_tenant_acme_0123456789abcdef_secret", "eyJhbGciOi"):
+                install.request_json("https://core.example", "/openapi.json", token)
+        finally:
+            install.open_no_redirect = original
+        self.assertEqual(seen, [
+            "ApiKey gln_cp_0123456789abcdef_secret",
+            "Bearer gln_tenant_acme_0123456789abcdef_secret",
+            "Bearer eyJhbGciOi",
+        ])
 
 
 class ServiceBindingListTests(unittest.TestCase):
