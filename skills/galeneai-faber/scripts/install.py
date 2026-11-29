@@ -484,6 +484,26 @@ def _declared_roles(manifest: dict[str, Any], field: str) -> dict[str, dict[str,
     return roles
 
 
+def _capability_selections(manifest, approved_capabilities) -> dict[str, Any]:
+    """Explicit approvals of the manifest capabilities; required ones must be listed."""
+    declared = {
+        item.get("name"): item for item in (manifest or {}).get("capabilities") or [] if isinstance(item, dict)
+    }
+    if approved_capabilities is None:
+        approved_capabilities = []
+    if len(set(approved_capabilities)) != len(approved_capabilities):
+        raise ValueError("approve each capability once")
+    unknown = sorted(set(approved_capabilities) - set(declared))
+    if unknown:
+        raise ValueError("approved capabilities are not declared by the manifest: " + ", ".join(unknown))
+    missing = sorted(name for name, item in declared.items() if item.get("required") and name not in approved_capabilities)
+    if missing:
+        raise ValueError(
+            "approve every required manifest capability with --approved-capability: " + ", ".join(missing)
+        )
+    return {"approved_capabilities": list(approved_capabilities)} if declared else {}
+
+
 def _service_selections(manifest, approved_services, service_bindings) -> dict[str, Any]:
     if manifest is None:
         if approved_services is not None or service_bindings is not None:
@@ -731,6 +751,7 @@ def install_deployment(
     manifest: dict[str, Any] | None = None,
     approved_services: list[str] | None = None,
     service_bindings: dict[str, Any] | None = None,
+    approved_capabilities: list[str] | None = None,
     allow_stop_replace: bool = False,
     api_request: RequestJson = request_json,
 ) -> Any:
@@ -745,6 +766,7 @@ def install_deployment(
     if deployment_name:
         payload["deployment_name"] = deployment_name
     payload.update(_service_selections(manifest, approved_services, service_bindings))
+    payload.update(_capability_selections(manifest, approved_capabilities))
     verify_service_target(base_url, manifest, auth_context=auth_context, api_request=api_request)
 
     if auth_context == "tenant":
@@ -907,6 +929,10 @@ def main() -> int:
         help="explicitly approve a manifest service role; repeat for each selection (no automatic grants)",
     )
     parser.add_argument(
+        "--approved-capability", action="append", metavar="NAME",
+        help="explicitly approve a manifest capability (core_api, identity_provider, ...); every required one must be listed",
+    )
+    parser.add_argument(
         "--service-bindings", type=Path, metavar="JSON_FILE",
         help="JSON mapping of manifest resource roles to {resource_id: UUID, access: read|read_write}",
     )
@@ -958,6 +984,7 @@ def main() -> int:
                 manifest=manifest,
                 approved_services=args.approved_service,
                 service_bindings=_load_service_bindings(args.service_bindings) if args.service_bindings else None,
+                approved_capabilities=args.approved_capability,
                 allow_stop_replace=args.allow_stop_replace,
             )
         if args.wait:
