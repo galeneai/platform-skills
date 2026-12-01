@@ -1,0 +1,15 @@
+{
+  "name": "galeneai-faber",
+  "version": "1.4.0",
+  "private": true,
+  "description": "Galene.AI Faber: build standalone apps for Galene tenants, from discovery and an approved blueprint through release and tenant installation.",
+  "keywords": [
+    "pi-package"
+  ],
+  "repository": "https://github.com/galeneai/platform-skills",
+  "pi": {
+    "skills": [
+      "./skills/galeneai-faber"
+    ]
+  }
+}

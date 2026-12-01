@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import install
-from _support import core_compatibility, load_json, manifest_warnings, validate_manifest
+from _support import baseline_drift, core_compatibility, load_json, manifest_warnings, validate_manifest
 from http_client import open_no_redirect
 from install import _validated_base_url, verify_service_target
 
@@ -114,6 +114,9 @@ def main() -> int:
             for error in compatibility_errors:
                 print(f"ERROR: {error}", file=sys.stderr)
             return 1
+        drift = baseline_drift(str(target_version or ""))
+        if drift:
+            print(f"WARN: {drift}", file=sys.stderr)
 
     for warning in manifest_warnings(manifest):
         print(f"WARN: {warning}", file=sys.stderr)

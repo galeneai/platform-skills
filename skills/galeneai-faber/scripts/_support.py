@@ -217,6 +217,36 @@ def canonical_json(value: Any) -> bytes:
     return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
 
 
+def baseline_drift(target_version: str) -> str | None:
+    """Warning when the target Core is outside the releases this skill version is written for.
+
+    The lock's ``core_release`` is the first Core release that contains the pinned commit. The
+    skill covers that release and every later one in the same major: it cannot know offline
+    that a newer Faber superseded it, so a newer target in the same major is not reported.
+    Unparseable and unstamped (0.x) targets are left to the qualification checks.
+    """
+    from packaging.version import InvalidVersion, Version
+
+    lock = load_json(CONTRACTS / "snapshot-lock.json")
+    try:
+        target = Version(Version(target_version).base_version)
+    except InvalidVersion:
+        return None
+    pinned = Version(lock["core_release"])
+    if target.major == 0 or (target >= pinned and target.major == pinned.major):
+        return None
+    covered = f'Faber {lock["skill_version"]} is written for Core {pinned} and later {pinned.major}.x'
+    if target < pinned:
+        return (
+            f"target Core {target_version} is older: {covered}. This guidance may describe features the "
+            "target lacks; references/core-compatibility.md lists the skill version written for it"
+        )
+    return (
+        f"target Core {target_version} is a later major: {covered}. Install a Faber version written for it; "
+        "references/core-compatibility.md in the current galeneai/platform-skills lists them"
+    )
+
+
 def core_compatibility(value: Any, target_version: str | None = None) -> tuple[list[str], list[str]]:
     """``(errors, warnings)`` of ``app.requires_core`` against the Core 2.x baseline.
 

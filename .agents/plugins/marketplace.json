@@ -1,0 +1,12 @@
+{
+  "name": "galeneai",
+  "interface": { "displayName": "Galene.AI" },
+  "plugins": [
+    {
+      "name": "galeneai-faber",
+      "source": { "source": "local", "path": "./" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Coding"
+    }
+  ]
+}

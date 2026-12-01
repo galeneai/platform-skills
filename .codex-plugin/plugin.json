@@ -1,0 +1,17 @@
+{
+  "name": "galeneai-faber",
+  "version": "1.4.0",
+  "description": "Galene.AI Faber: build standalone apps for Galene tenants, from discovery and an approved blueprint through release and tenant installation.",
+  "author": {
+    "name": "Galene.AI"
+  },
+  "homepage": "https://github.com/galeneai/platform-skills",
+  "repository": "https://github.com/galeneai/platform-skills",
+  "skills": "./skills/galeneai-faber",
+  "interface": {
+    "displayName": "Galene.AI Faber",
+    "shortDescription": "Build, release, and install standalone Galene tenant apps",
+    "developerName": "Galene.AI",
+    "category": "Coding"
+  }
+}

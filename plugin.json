@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "galeneai-faber",
+  "version": "1.4.0",
+  "description": "Galene.AI Faber: build standalone apps for Galene tenants, from discovery and an approved blueprint through release and tenant installation.",
+  "author": {
+    "name": "Galene.AI"
+  },
+  "homepage": "https://github.com/galeneai/platform-skills",
+  "repository": "https://github.com/galeneai/platform-skills"
+}

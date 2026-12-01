@@ -1,0 +1,19 @@
+{
+  "name": "galeneai",
+  "description": "Agent skills for building applications on the Galene platform.",
+  "owner": {
+    "name": "Galene.AI"
+  },
+  "plugins": [
+    {
+      "name": "galeneai-faber",
+      "source": "./",
+      "description": "Galene.AI Faber: build standalone apps for Galene tenants, from discovery and an approved blueprint through release and tenant installation.",
+      "version": "1.4.0",
+      "strict": false,
+      "skills": [
+        "./skills/galeneai-faber"
+      ]
+    }
+  ]
+}
