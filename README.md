@@ -13,7 +13,7 @@ Each Faber version is written for a range of Core releases: see [skill and Core 
 | Claude Code | plugin | `/galeneai-faber:galeneai-faber` |
 | Codex | plugin | `$galeneai-faber:galeneai-faber` |
 | Pi | package | `/skill:galeneai-faber` |
-| Hermes Agent | plugin or skill | `galeneai-faber:galeneai-faber` (plugin), `galeneai-faber` (skill) |
+| Hermes Agent | plugin | `galeneai-faber:galeneai-faber` |
 | Gemini CLI | skill | by description, or name the skill in the prompt |
 | opencode and others | skill folder | by description, or name the skill in the prompt |
 
@@ -49,7 +49,7 @@ To pin: `pi install git:github.com/galeneai/platform-skills@<tag>`. Update an un
 hermes plugins install galeneai/platform-skills --enable
 ```
 
-`--enable` activates the plugin at once; it contains only the skill, no hooks or servers. To pin, pass `--ref` with the full commit SHA of the tag. Update with `hermes plugins update galeneai-faber`. To install only the skill, without the plugin: `hermes skills install galeneai/platform-skills/skills/galeneai-faber`.
+`--enable` activates the plugin at once; it contains only the skill, no hooks or servers. To pin, pass `--ref` with the full commit SHA of the tag. Update with `hermes plugins update galeneai-faber`. Use the plugin: `hermes skills install` refuses the skill folder, because its scanner flags the scripts that read API tokens from the environment.
 
 ### Gemini CLI
 
